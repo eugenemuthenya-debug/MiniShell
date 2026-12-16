@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h> //we can get strlen, strcmp, strtok
 
+//#define --> a preprocessor directive that defines a constant value or macro that can be used throughout the code.
+//macros(MAX_LINE) --> are used to define functions or constants that can be reused throughout the code.
 #define MAX_LINE 1024
 
 int main(void){
@@ -37,6 +39,49 @@ int main(void){
             break; //exit the loop if user typed "exit"
         }
         printf("You typed: %s\n",line);
+
+        // In the event that the user types a command, we will need to read the line and splits into a program name and arguments.
+        //
+        #define MAX_ARGS 64
+        //setting up the argument array to hold program name and arguments
+        //args-->is a variable that will hold the program name and arguments passed to the shell
+        char *args[MAX_ARGS];
+        int argc = 0;
+        //argc-->is a variable that will hold the number of arguments passed to the shell.
+        char *token = strtok(line," \t");
+        //strtok(string tokenize)-->searches (line) for spaces and tabs and it overwrites that space character in memory with a null terminator('\0') and hands back a pointer to start of the word.
+        while (token != NULL && argc < MAX_ARGS -1){
+            args[argc++] = token; //store the token in the args array and increment argc
+            token = strtok(NULL," \t"); //get the next token
+        }
+        args[argc] = NULL; //null terminates the args array indicating end of arguments
+
+        // ignore white space
+        if (argc == 0){
+            continue; //skip all spaces and return null and jumps to the top of while (1)
+        }
+
+        //handling built in commands like "cd" and "exit"
+        if (strcmp(args[0],"exit") == 0){
+            break;
+            //strcmp()-->compares the first argument(args[0]) with the string "exit" and if they are equal, it returns 0 and we break out of the loop to exit the shell.
+
+        }
+        if (strcmp(args[0],"cd") == 0){
+            if (argc < 2 ){
+                fprintf(stderr,"Usage: cd <directory>\n");
+            } else if (!SetCurrentDirectoryA(args[1])) {
+                fprintf(stderr, "cd failed (Error %lu)\n", GetLastError());
+
+            }
+            continue; //skip to the next iteration of the loop after changing directory
+        }
+
+        //Temp testing
+        // printf("Parsed argc = %d:\n", argc);
+        // for (int i = 0; i <argc; i++){
+        //     printf(" args[%d] = \"%s\"\n", i, args[i]);
+        // }
     }
     return 0; //return 0 to indicate successful execution of program
 }
