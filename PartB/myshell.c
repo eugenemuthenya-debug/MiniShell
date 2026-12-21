@@ -48,6 +48,84 @@ void print_win32_error(const char *prefix) {
     }
 }
 
+    /*Helper: opens a file with an inheritable handle for redirection*/
+                 HANDLE open_redirect_file(const char *filename, int mode){
+                    /*
+                    mode: 0 = input (<) read the existing file
+                    mode: 1 = output (>) create new or overwrite existing file
+                    mode: 2 = append (>>) open existing file or create new file 
+                    */
+                    SECURITY_ATTRIBUTES sa;
+                    sa.nLength = sizeof(sa);
+                    sa.lpSecurityDescriptor = NULL;
+                    sa.bInheritHandle = TRUE; //allows child to inherit the handle to the file for redirection
+
+                    DWORD access = (mode ==0) ? GENERIC_READ : GENERIC_WRITE; //set access mode based on the mode of parameter;
+                    DWORD creation = (mode ==0) ? OPEN_EXISTING : (mode ==1) ? CREATE_ALWAYS : OPEN_ALWAYS; //set creation disposition based on the mode parameter.
+
+                    HANDLE hfile = CreateFileA(
+                        filename, //lpFilename: name of the file to create or open
+                        access, //dwDesiredAccess: access mode(read or write file)
+                        FILE_SHARE_READ | FILE_SHARE_WRITE, //dwShareMode: allow other processes to read/write the file while we have it open.
+                        &sa, //lpSecurityAttributes: pointer to security attributes structure
+                        creation, //dwCreationDisposition: action to take if file exists or not
+                        FILE_ATTRIBUTE_NORMAL, //dwFlagsAndAttributes: normal file attributes
+                        NULL //hTemplateFile: handle to a template file, not used here
+
+                    );
+                    if (hfile == INVALID_HANDLE_VALUE){
+                        print_win32_error("Failed to open redirect file");
+                        return INVALID_HANDLE_VALUE; //return invalid handle value to indicate failure.
+
+                    }
+                    /*For append (>>) , move the file pointer to the very end*/
+                    if (mode ==2) {
+                        SetFilePointer(hfile, 0, NULL, FILE_END); //move the file pointer to the end of the file for appending 
+                    }
+                    return hfile; //return the handle to the append file for redirection
+
+                }
+
+                /*Rebuilds a command string from args[] and runs it with optional custom stdin/ stdout handles */
+                BOOL start_process(char *args[], int argc, HANDLE hIn, HANDLE hOut, PROCESS_INFORMATION *pi){
+                    char cmd_line[MAX_LINE];
+                    cmd_line[0] = '\0';
+                    for (int i = 0; i < argc; i++) {
+                        if (i > 0) {
+                            strncat(cmd_line, " ", sizeof(cmd_line) - strlen(cmd_line) - 1);
+
+                        }
+                        strncat(cmd_line, args[i], sizeof(cmd_line) -strlen(cmd_line) -1);
+                    }
+                    STARTUPINFOA si;
+                    ZeroMemory(&si, sizeof(si));
+                    si.cb = sizeof(si);
+                    si.dwFlags = STARTF_USESTDHANDLES; //Tell windows to use the handles below
+                    si.hStdInput = (hIn != INVALID_HANDLE_VALUE) ? hIn : GetStdHandle(STD_INPUT_HANDLE);
+                    si.hStdOutput = (hOut != INVALID_HANDLE_VALUE) ? hOut : GetStdHandle(STD_OUTPUT_HANDLE);
+                    si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+
+                    ZeroMemory(pi, sizeof(*pi));
+
+                    /*Notice bInheritHandles is now True so the child receives hStdInput / hStdOutput*/
+                    BOOL started = CreateProcessA(
+                        NULL,
+                        cmd_line,
+                        NULL,
+                        NULL,
+                        TRUE,
+                        0,
+                        NULL,
+                        NULL,
+                        &si,
+                        pi
+                    );
+                    if (!started){
+                        print_win32_error("Failed to start program");
+                    }
+                    return started;
+                }
+
 
 int main(void){
     char line[MAX_LINE];
@@ -84,99 +162,298 @@ int main(void){
         
         //setting up the argument array to hold program name and arguments
         //args-->is a variable that will hold the program name and arguments passed to the shell
+
+
+        /*WE REPLACE OUR ORIGINAL CODE THAT WAS USED IN PART B
+        THIS IS BECAUSE IT ASSUMED EVERY INPUT LINE WAS A SINGLE COMMAND TALKING DIRECTLY TO THE CONSOLE WINDOW 
+        THE NEXT PART; PART C:
+        A  SINGLE LINE CAN NOW BE TWO COMMANDS CONNECTED BY A PIPE(|) OR A COMMAND WHOSE I/O IS REROUTED TO A FILE. */
+        //--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- 
+        // char *args[MAX_ARGS];
+        // int argc = 0;
+        // //argc-->is a variable that will hold the number of arguments passed to the shell.
+        // char *token = strtok(line," \t");
+        // //strtok(string tokenize)-->searches (line) for spaces and tabs and it overwrites that space character in memory with a null terminator('\0') and hands back a pointer to start of the word.
+        // while (token != NULL && argc < MAX_ARGS -1){
+        //     args[argc++] = token; //store the token in the args array and increment argc
+        //     token = strtok(NULL," \t"); //get the next token
+        // }
+        // args[argc] = NULL; //null terminates the args array indicating end of arguments
+
+        // // ignore white space
+        // if (argc == 0){
+        //     continue; //skip all spaces and return null and jumps to the top of while (1)
+        // }
+
+        // //handling built in commands like "cd" and "exit"
+        // if (strcmp(args[0],"exit") == 0){
+        //     break;
+        //     //strcmp()-->compares the first argument(args[0]) with the string "exit" and if they are equal, it returns 0 and we break out of the loop to exit the shell.
+
+        // }
+        // /*Windows tracks the current working directory per-process, so running cd in a child process would only change the child's directory before it exits.*/
+        // if (strcmp(args[0],"cd") == 0){
+        //     if (argc < 2 ){
+        //         fprintf(stderr,"Usage: cd <directory>\n");
+        //     } else if (!SetCurrentDirectoryA(args[1])) {
+        //         print_win32_error("cd failed");
+
+        //     //skip to the next iteration of the loop after changing directory
+        // }
+        //       continue;          
+        //     }
+            
+
+        // //Temp testing
+        // // printf("Parsed argc = %d:\n", argc);
+        // // for (int i = 0; i <argc; i++){
+        // //     printf(" args[%d] = \"%s\"\n", i, args[i]);
+        // // }
+
+        // //Rebuild thecommand line string from the args array to pass to CreateProcessA
+        // //This glues our split args[] words back together into a single string separated by spaces, which is what CreateProcessA expects.
+
+        // char cmd_line[MAX_LINE];
+        // cmd_line[0] = '\0';
+        // for (int i = 0; i <argc; i++){
+        //     if(i >0){
+        //         strncat(cmd_line," ",sizeof(cmd_line) - strlen(cmd_line) -1);
+        //         //strncat()-->appends a specified number of characters from one string to another, ensuring that the destination string does not exceed its allocated size. In this case, it appends a space character to cmd_line, but only if it's not the first argument (i > 0). The size parameter ensures that we don't overflow the cmd_line buffer by calculating the remaining space available in cmd_line (sizeof(cmd_line) - strlen(cmd_line) - 1).
+        //     }
+        //     strncat(cmd_line, args[i], sizeof(cmd_line) - strlen(cmd_line) -1);
+        // }
+
+        // //prepare the STARTUPINFO and PROCESS_INFORMATION
+        // //STARTUPINFO-->tells windows how to set up the child process, like whether to show a window or not.
+        // //PROCESS_INFORMATION-->holds information about the newly created process, like its process ID's ,thread handle and process's handle.
+        // STARTUPINFOA si;
+        // PROCESS_INFORMATION pi;
+        // ZeroMemory(&si, sizeof(si)); //initialize the STARTUPINFO structure to zero
+        // si.cb = sizeof(si); //set the size of the STARTUPINFO structure in .cb
+        // ZeroMemory(&pi, sizeof(pi)); //initialize the PROCESS_INFORMATION structure to zero
+
+        // //Launch the external program using CreateProcessA
+        // BOOL started = CreateProcessA(
+        //     NULL,//lpApplicationNAme: NULL = search PATH for the executable file name in cmd_line
+        //     cmd_line, //lpCommandLine: the command line string to execute must be writable char array, not a string literal
+        //     NULL, //lpProcessAttributes: NULL = default security attributes
+        //     NULL,  //lpThreadAttributes: NULL = default security attributes
+        //     FALSE, //bInheritHandles: FALSE = child process does not inherit handles yet( need in Part C )
+        //     0, //dwCreationFlags: 0 = default creation flags
+        //     NULL, //lpEnvironment: NULL = inherit,use parent's environment(including PATH)
+        //     NULL, //lpCurrentDirectory: NULL = inherit parent's current directory
+        //     &si, //lpStartupInfo: pointer to startup info structure
+        //     &pi //lpProcessInformation: pointer to process information structure
+        // );
+        // if(!started){
+        //     print_win32_error("Failed to start program");
+        //     continue; //skip to the next iteration of the loop if CreateProcessA fails.
+
+        // }
+
+        // //Wait for child process to finish using WaitForSingleObject
+        // /*This puts myshell.exe to sleep until the child process finishes*/
+        // WaitForSingleObject(pi.hProcess, INFINITE); //Wait indefinitely for the child process to finish.
+
+        // //Retrieve the exit code of the child process using GetExitCodeProcess and print if non-zero
+        // //0-->indicates successful execution and any non-zero value indicates an error.
+        // DWORD exit_code = 0;
+        // if (GetExitCodeProcess(pi.hProcess, &exit_code) && exit_code !=0){
+        //     printf("Process exited with code %lu\n", exit_code);
+
+        // }
+
+        // //Close the handles to the child process and thread to prevent resource leaks
+        // //Even after a process finishes, its resources are not automatically released until the handles are closed.
+        // CloseHandle(pi.hProcess);
+        // CloseHandle(pi.hThread);
+        //---------------------------------------------------------------------------------------------------------------------------------
+
+
+        /*OUR REPLACEMENT CODE FOR PART C*/
+        /* We check if the line of code contains single pipe (|)*/
+        /* *pipe_pos = '\0' :Overwrites the (|) character in memory with a null terminator.Instantly turning one string("tasklist | findstr myshell") 
+        into two  separate  C strings ("tasklist " and " findstr myshell")*/
+        char *pipe_pos = strchr(line, '|');
+        if (pipe_pos != NULL) {
+            *pipe_pos = '\0'; //cut the line into two separate C strings
+            char *left_str = line; //Everything before '|'
+            char *right_str = pipe_pos + 1; //Everything after '|'
+
+            //Parse left command into left_args[]
+            char *left_args[MAX_ARGS]; //we create our pointer for the left args
+            int left_argc = 0;
+            char *tok = strtok(left_str, " \t");
+            //strtok(string tokenize)-->searches (line) for spaces and tabs and it overwrites that space character in memory with a null terminator('\0') and hands back a pointer to start of the word.
+            while (tok !=NULL && left_argc < MAX_ARGS -1) {
+                left_args[left_argc++] = tok;
+                tok = strtok(NULL, " \t");
+            }
+            left_args[left_argc] = NULL;
+
+            //Parse right command into right_args[]
+            char *right_args[MAX_ARGS]; // we create our pointer for our right args
+            int right_argc = 0; //we create our right arg counter & initialize to 0
+            tok = strtok(right_str, " \t");
+            while (tok != NULL && right_argc < MAX_ARGS -1){
+                right_args[right_argc++] = tok;
+                tok = strtok(NULL, " \t");
+            }
+            right_args[right_argc] = NULL;
+            
+            if (left_argc == 0 || right_argc == 0) {
+                fprintf(stderr, "Usage: cmd1 | cmd2\n");
+                continue;
+            }
+
+            // We create  anonymous pipe with inheritable handles
+            SECURITY_ATTRIBUTES sa;
+            sa.nLength = sizeof(sa);
+            sa.lpSecurityDescriptor = NULL;
+            sa.bInheritHandle = TRUE;
+            //This makes it possible two child processes to inherit those handles
+
+            HANDLE read_end = INVALID_HANDLE_VALUE;
+            HANDLE write_end = INVALID_HANDLE_VALUE;
+            if(!CreatePipe(&read_end, &write_end, &sa, 0)){ 
+                //We ask  windows to create an in-memory one way channel
+                //Whtever [left_cmd] writes into [write_end],[right_cmd] reads out of [read_cmd].
+
+                print_win32_error("CreatePipe failed");
+                continue;
+            }
+
+            //Left command writes its stdout into write_end
+            PROCESS_INFORMATION pi1;
+            BOOL ok1 = start_process(left_args, left_argc, INVALID_HANDLE_VALUE, write_end, &pi1);
+
+            //Right command reads its stdin from read_end
+            PROCESS_INFORMATION pi2;
+            BOOL ok2 = start_process (right_args, right_argc, read_end, INVALID_HANDLE_VALUE, &pi2);
+
+            //Close parent's copies of both pipe ends immediately!
+            //Windows only sends an End-Of_File(EOF) signal to right_cmd when all handles to write_end are closed
+            //After left_cmd exists and closes its copy , shell(myshell.exe) still holds its own copy
+            //If we forget CloseHandle(write_end) b4 WaitForSingleObject, right_cmd hangs forever waiting for more input
+            CloseHandle(read_end);
+            CloseHandle(write_end);
+
+            if(ok1) {
+                WaitForSingleObject(pi1.hProcess, INFINITE);
+                CloseHandle(pi1.hProcess);
+                CloseHandle(pi1.hThread);
+            }
+            if (ok2) {
+                WaitForSingleObject(pi2.hProcess, INFINITE);
+                DWORD exit_code = 0;
+                if (GetExitCodeProcess(pi2.hProcess, &exit_code) && exit_code != 0) {
+                    printf("Process exited with code %lu\n",exit_code);
+
+                }
+                CloseHandle(pi2.hProcess);
+                CloseHandle(pi2.hThread);
+            }
+            continue; //Done handling the pipe command now jump to next prompt
+
+        }
+
+        /*Redirecting parsing, this one runs if there is no (|)*/
+        //We detect <,> or >>
         char *args[MAX_ARGS];
         int argc = 0;
-        //argc-->is a variable that will hold the number of arguments passed to the shell.
-        char *token = strtok(line," \t");
-        //strtok(string tokenize)-->searches (line) for spaces and tabs and it overwrites that space character in memory with a null terminator('\0') and hands back a pointer to start of the word.
-        while (token != NULL && argc < MAX_ARGS -1){
-            args[argc++] = token; //store the token in the args array and increment argc
-            token = strtok(NULL," \t"); //get the next token
-        }
-        args[argc] = NULL; //null terminates the args array indicating end of arguments
+        HANDLE hIn = INVALID_HANDLE_VALUE;
+        HANDLE hOut = INVALID_HANDLE_VALUE;
+        BOOL redir_error = FALSE;
 
-        // ignore white space
-        if (argc == 0){
-            continue; //skip all spaces and return null and jumps to the top of while (1)
-        }
+        char *token = strtok(line, " \t");
+        while (token != NULL) {
+            if (strcmp(token, "<") == 0) {
+                token = strtok(NULL, " \t");
+                if (token == NULL) {
+                    fprintf(stderr, "Syntax error: missing input file after '<'\n");
+                    redir_error = TRUE;
+                    break;
 
-        //handling built in commands like "cd" and "exit"
-        if (strcmp(args[0],"exit") == 0){
-            break;
-            //strcmp()-->compares the first argument(args[0]) with the string "exit" and if they are equal, it returns 0 and we break out of the loop to exit the shell.
+                }
+                hIn = open_redirect_file(token, 0); // read existing file
+                if (hIn == INVALID_HANDLE_VALUE) {
+                    redir_error = TRUE;
+                    break;
+                    }
+                } else if(strcmp(token, ">") == 0) {
+                    token = strtok(NULL, " \t");
+                    if (token == NULL) {
+                        fprintf(stderr, "Syntax error: missing output file after '>'\n");
+                        redir_error = TRUE;
+                        break;
+                    }
+                    hOut = open_redirect_file(token, 1); //create/overwrite the file
+                    if (hOut == INVALID_HANDLE_VALUE) {
+                        redir_error = TRUE;
+                        break;
+                    }
+                    
+                } else if (strcmp(token, ">>") == 0) {
+                    token = strtok(NULL, " \t");
+                    if (token == NULL) {
+                        fprintf(stderr,"Syntax error: missing output file after '>>'\n");
+                        redir_error = TRUE;
+                        break;
+                    }
+                    hOut = open_redirect_file(token, 2); //append at end
+                    if (hOut == INVALID_HANDLE_VALUE) {
+                        redir_error = TRUE;
+                        break;
+                    }
+                }else if (argc < MAX_ARGS - 1) {
+                    args[argc++] = token; //Normal command or argument
+                }
+                token = strtok(NULL, " \t"); //without the spaces,(whoami > out.txt) won't split on spaces proper
 
+            }
+            args[argc] = NULL;
+
+            //Cleaning up any opened handles if there was a redirection error on command
+            if (redir_error || argc == 0) {
+                if( hIn != INVALID_HANDLE_VALUE) CloseHandle(hIn);
+                if(hOut != INVALID_HANDLE_VALUE) CloseHandle(hOut);
+                continue;
+            }
+
+            //Built-ins(exit/cd) and launching with start_process()
+            if (strcmp(args[0], "exit") == 0) {
+                if(hIn != INVALID_HANDLE_VALUE) CloseHandle(hIn);
+                if(hOut != INVALID_HANDLE_VALUE) CloseHandle(hOut);
+                break;
         }
-        /*Windows tracks the current working directory per-process, so running cd in a child process would only change the child's directory before it exits.*/
-        if (strcmp(args[0],"cd") == 0){
-            if (argc < 2 ){
-                fprintf(stderr,"Usage: cd <directory>\n");
+        if(strcmp(args[0], "cd")== 0) {
+            if (argc <2 ) {
+                fprintf(stderr, "Usage: cd <directory>\n");
             } else if (!SetCurrentDirectoryA(args[1])) {
                 print_win32_error("cd failed");
             }
-            continue; //skip to the next iteration of the loop after changing directory
+            if (hIn != INVALID_HANDLE_VALUE) CloseHandle(hIn);
+            if (hOut != INVALID_HANDLE_VALUE) CloseHandle(hOut);
+            continue;
         }
 
-        //Temp testing
-        // printf("Parsed argc = %d:\n", argc);
-        // for (int i = 0; i <argc; i++){
-        //     printf(" args[%d] = \"%s\"\n", i, args[i]);
-        // }
-
-        //Rebuild thecommand line string from the args array to pass to CreateProcessA
-        //This glues our split args[] words back together into a single string separated by spaces, which is what CreateProcessA expects.
-
-        char cmd_line[MAX_LINE];
-        cmd_line[0] = '\0';
-        for (int i = 0; i <argc; i++){
-            if(i >0){
-                strncat(cmd_line," ",sizeof(cmd_line) - strlen(cmd_line) -1);
-                //strncat()-->appends a specified number of characters from one string to another, ensuring that the destination string does not exceed its allocated size. In this case, it appends a space character to cmd_line, but only if it's not the first argument (i > 0). The size parameter ensures that we don't overflow the cmd_line buffer by calculating the remaining space available in cmd_line (sizeof(cmd_line) - strlen(cmd_line) - 1).
-            }
-            strncat(cmd_line, args[i], sizeof(cmd_line) - strlen(cmd_line) -1);
-        }
-
-        //prepare the STARTUPINFO and PROCESS_INFORMATION
-        //STARTUPINFO-->tells windows how to set up the child process, like whether to show a window or not.
-        //PROCESS_INFORMATION-->holds information about the newly created process, like its process ID's ,thread handle and process's handle.
-        STARTUPINFOA si;
+        //Launch the command using our Part C helper(inherits hIn / hOut)
         PROCESS_INFORMATION pi;
-        ZeroMemory(&si, sizeof(si)); //initialize the STARTUPINFO structure to zero
-        si.cb = sizeof(si); //set the size of the STARTUPINFO structure in .cb
-        ZeroMemory(&pi, sizeof(pi)); //initialize the PROCESS_INFORMATION structure to zero
+        BOOL started = start_process(args, argc, hIn, hOut, &pi);
 
-        //Launch the external program using CreateProcessA
-        BOOL started = CreateProcessA(
-            NULL,//lpApplicationNAme: NULL = search PATH for the executable file name in cmd_line
-            cmd_line, //lpCommandLine: the command line string to execute must be writable char array, not a string literal
-            NULL, //lpProcessAttributes: NULL = default security attributes
-            NULL,  //lpThreadAttributes: NULL = default security attributes
-            FALSE, //bInheritHandles: FALSE = child process does not inherit handles yet( need in Part C )
-            0, //dwCreationFlags: 0 = default creation flags
-            NULL, //lpEnvironment: NULL = inherit,use parent's environment(including PATH)
-            NULL, //lpCurrentDirectory: NULL = inherit parent's current directory
-            &si, //lpStartupInfo: pointer to startup info structure
-            &pi //lpProcessInformation: pointer to process information structure
-        );
-        if(!started){
-            print_win32_error("Failed to start program");
-            continue; //skip to the next iteration of the loop if CreateProcessA fails.
+        //Always close the parent shell's copies of redirected file handles
+        if (hIn != INVALID_HANDLE_VALUE) CloseHandle(hIn);
+        if (hOut != INVALID_HANDLE_VALUE) CloseHandle(hOut);
 
+        if(!started) {
+            continue;
         }
+        WaitForSingleObject(pi.hProcess, INFINITE);
 
-        //Wait for child process to finish using WaitForSingleObject
-        /*This puts myshell.exe to sleep until the child process finishes*/
-        WaitForSingleObject(pi.hProcess, INFINITE); //Wait indefinitely for the child process to finish.
-
-        //Retrieve the exit code of the child process using GetExitCodeProcess and print if non-zero
-        //0-->indicates successful execution and any non-zero value indicates an error.
         DWORD exit_code = 0;
-        if (GetExitCodeProcess(pi.hProcess, &exit_code) && exit_code !=0){
+        if (GetExitCodeProcess(pi.hProcess, &exit_code) && exit_code != 0) {
             printf("Process exited with code %lu\n", exit_code);
-
         }
-
-        //Close the handles to the child process and thread to prevent resource leaks
-        //Even after a process finishes, its resources are not automatically released until the handles are closed.
         CloseHandle(pi.hProcess);
         CloseHandle(pi.hThread);
 
