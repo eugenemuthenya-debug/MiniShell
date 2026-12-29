@@ -50,7 +50,7 @@ void check_bg_jobs(void) {
             GetExitCodeProcess(bg_jobs[i].hProcess, &exit_code);
             printf("[background done] pid %lu exited with code %lu\n",
             bg_jobs[i].pid, exit_code);
-            //CloseHandle(bg_jobs[i].hProcess);
+            CloseHandle(bg_jobs[i].hProcess);
 
             //Compact the table by moving the last job into the empty slot
             bg_jobs[i] = bg_jobs[bg_count - 1];
