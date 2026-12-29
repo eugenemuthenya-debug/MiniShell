@@ -18,6 +18,55 @@
 #define MAX_LINE 1024
 #define MAX_ARGS 64
 
+/*Keeping track of background jobs(cmd &) without leaking handles and keeping myshell.exe alive when we press (Ctrl + C)*/
+//Background job table(BgJob, bg_jobs, bg_count)
+#define MAX_BG_JOBS 64 //define max background jobs
+
+
+//this is our custom data type that handles two pieces of info: a process's handle and its process ID
+typedef struct {
+    HANDLE hProcess;
+    DWORD pid;
+} BgJob;
+
+static BgJob bg_jobs[MAX_BG_JOBS]; //bg_jobs :fixed size array that can hold upto 64 running backgrnd jobs
+static int bg_count = 0; //bg_count : tracks how many background jobs are currently in tha array
+//this acts like a notepad for active background jobs, we can later looked at every saved hProcess to see which ones finished print their pid and call, CloseHandle()
+BOOL WINAPI console_ctrl_handler(DWORD ctrl_type) {
+    if (ctrl_type == CTRL_C_EVENT) {
+        return TRUE; //TRUE = handled; do NOT kill myshell.exe
+    }
+    return FALSE; //Let windows handle other events(closing windows)
+}
+//This one handles Ctrl+C or any console control event
+//Pressing Ctrl+C -->windows terminates every process attached to that console window even myshell.exe
+
+//Non-blocking checker
+void check_bg_jobs(void) {
+    for (int i = 0; i < bg_count;) {
+        DWORD status = WaitForSingleObject(bg_jobs[i].hProcess,0); //0-->is the timeout in milliseconds.
+        if (status == WAIT_OBJECT_0) {
+            DWORD exit_code = 0;
+            GetExitCodeProcess(bg_jobs[i].hProcess, &exit_code);
+            printf("[background done] pid %lu exited with code %lu\n",
+            bg_jobs[i].pid, exit_code);
+            CloseHandle(bg_jobs[i].hProcess);
+
+            //Compact the table by moving the last job into the empty slot
+            bg_jobs[i] = bg_jobs[bg_count - 1];
+            bg_count--;
+        }   else {
+            i++; //Still running(WAIT_TIMEOUT) - move to the next job
+        }
+    }
+}
+// if it returns WAIT_OBJECT_0 = PROCESS FINISHED
+/*When status == WAIT_OBJECT_0 , we grab its exit code with GetExitCOdeProcess(),
+print[background done] pid .... exited with code...,
+and call CloseHAndle--> free the windows kernel project*/
+//if it returns WAIT_TIMEOUT = STILL RUNNING
+
+
 //For defining our error codes
 void print_win32_error(const char *prefix) {
     //We grab the numeric error code from the Win32 API call that failed
@@ -87,7 +136,7 @@ void print_win32_error(const char *prefix) {
                 }
 
                 /*Rebuilds a command string from args[] and runs it with optional custom stdin/ stdout handles */
-                BOOL start_process(char *args[], int argc, HANDLE hIn, HANDLE hOut, PROCESS_INFORMATION *pi){
+                BOOL start_process(char *args[], int argc, HANDLE hIn, HANDLE hOut, DWORD creation_flags ,PROCESS_INFORMATION *pi){
                     char cmd_line[MAX_LINE];
                     cmd_line[0] = '\0';
                     for (int i = 0; i < argc; i++) {
@@ -114,7 +163,7 @@ void print_win32_error(const char *prefix) {
                         NULL,
                         NULL,
                         TRUE,
-                        0,
+                        creation_flags,
                         NULL,
                         NULL,
                         &si,
@@ -129,8 +178,14 @@ void print_win32_error(const char *prefix) {
 
 int main(void){
     char line[MAX_LINE];
+    SetConsoleCtrlHandler(console_ctrl_handler, TRUE);
+    //we turn on our console ctrl handler with Windows once when the shell starts up.
+    //passing TRUE--> add this handler
+    //passing FALSE --> would remove it
 
     while (1) {
+        check_bg_jobs();
+        //Every time the shell is abt to print a fresh prompt, it peeks at bg_jobs[] using WaitForSingleObject(h, 0)-->if any background command finished while we were busy, it prints[background done] pid ... exited with code..., close the handle and cleans up the slot right b4 we type our next cmd
         // Display the myshell prompt and flush stdout so it appears immediately
         printf("myshell> ");
         //this displays myshell on terminal
@@ -325,11 +380,11 @@ int main(void){
 
             //Left command writes its stdout into write_end
             PROCESS_INFORMATION pi1;
-            BOOL ok1 = start_process(left_args, left_argc, INVALID_HANDLE_VALUE, write_end, &pi1);
+            BOOL ok1 = start_process(left_args, left_argc, INVALID_HANDLE_VALUE, write_end, 0, &pi1);
 
             //Right command reads its stdin from read_end
             PROCESS_INFORMATION pi2;
-            BOOL ok2 = start_process (right_args, right_argc, read_end, INVALID_HANDLE_VALUE, &pi2);
+            BOOL ok2 = start_process (right_args, right_argc, read_end, INVALID_HANDLE_VALUE, 0, &pi2);
 
             //Close parent's copies of both pipe ends immediately!
             //Windows only sends an End-Of_File(EOF) signal to right_cmd when all handles to write_end are closed
@@ -412,6 +467,15 @@ int main(void){
 
             }
             args[argc] = NULL;
+            BOOL run_in_bg = FALSE;
+            if (argc > 0 && strcmp(args[argc -1], "&")== 0) {
+                run_in_bg = TRUE;
+                args[--argc] = NULL;
+                /*we check the very last word typed by user, if it meets our condition
+                we overwrite the last slot with null and shrink argc by 1 .*/
+
+                
+            }
 
             //Cleaning up any opened handles if there was a redirection error on command
             if (redir_error || argc == 0) {
@@ -437,9 +501,11 @@ int main(void){
             continue;
         }
 
+        //Create_new_process_group : for bg_jobs so Ctrl+c won't reach
+        DWORD flags = run_in_bg ? CREATE_NEW_PROCESS_GROUP : 0 ;
         //Launch the command using our Part C helper(inherits hIn / hOut)
         PROCESS_INFORMATION pi;
-        BOOL started = start_process(args, argc, hIn, hOut, &pi);
+        BOOL started = start_process(args, argc, hIn, hOut, flags, &pi);
 
         //Always close the parent shell's copies of redirected file handles
         if (hIn != INVALID_HANDLE_VALUE) CloseHandle(hIn);
@@ -448,14 +514,32 @@ int main(void){
         if(!started) {
             continue;
         }
-        WaitForSingleObject(pi.hProcess, INFINITE);
+        //WaitForSingleObject(pi.hProcess, INFINITE);
+        if (run_in_bg) {
+            printf("[background] pid %lu\n", pi.dwProcessId);
+            if (bg_count < MAX_BG_JOBS) {
+                bg_jobs[bg_count].hProcess = pi.hProcess;
+                bg_jobs[bg_count].pid = pi.dwProcessId;
+                bg_count++;
+            } else {
+                fprintf(stderr,"Warning: Background job table full; handle closed\n");
+                CloseHandle(pi.hProcess);
+            }
+            //Close thread handle immediately - we only need hProcess to wait
+            CloseHandle(pi.hThread);
+        } else{
+            WaitForSingleObject(pi.hProcess, INFINITE);
 
-        DWORD exit_code = 0;
-        if (GetExitCodeProcess(pi.hProcess, &exit_code) && exit_code != 0) {
+            DWORD exit_code = 0;
+            if (GetExitCodeProcess(pi.hProcess, &exit_code) && exit_code != 0) {
             printf("Process exited with code %lu\n", exit_code);
         }
-        CloseHandle(pi.hProcess);
-        CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+
+        }
+
+       
 
     }
     return 0; //return 0 to indicate successful execution of program
